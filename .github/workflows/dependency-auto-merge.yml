@@ -2,10 +2,13 @@
 # Before merging it always waits for the PR's other checks (CI, Netlify and so on) to finish, and
 # stops if any fails. It doesn't use GitHub auto-merge: with no required checks configured,
 # `gh pr merge --auto` merges straight away without waiting for CI.
+# It runs on pull_request_target so the version of this file on the default branch is always the one
+# that runs (a plain pull_request run uses the PR's own, possibly stale, copy). It never checks out or
+# runs the PR's code, so that is safe.
 name: Dependency auto-merge
 
 on:
-  pull_request:
+  pull_request_target:
     types: [opened, synchronize, reopened, labeled]
 
 permissions:
@@ -13,6 +16,7 @@ permissions:
   pull-requests: write
   checks: read
   statuses: read
+  actions: write
 
 env:
   MERGE_SCRIPT: |
@@ -30,7 +34,18 @@ env:
           # registers late still gets a chance to run.
           if [ "$checks" = "$previous" ]; then
             echo "All checks finished without failures: ${checks:-none}"
-            gh pr merge --squash "$PR_URL"; exit 0
+            gh pr merge --squash "$PR_URL"
+            # A merge made with this workflow's token doesn't trigger other workflows, so start the CI
+            # workflows that opt in with a "vuln-auto-merge: run-after-merge" comment (they need workflow_dispatch).
+            base=$(gh pr view "$PR_URL" --json baseRefName -q .baseRefName)
+            gh api "repos/$GITHUB_REPOSITORY/actions/workflows" -q '.workflows[] | select(.state=="active") | .path' |
+              while read -r wf; do
+                body=$(gh api "repos/$GITHUB_REPOSITORY/contents/$wf?ref=$base" -q .content 2>/dev/null | base64 -d 2>/dev/null) || continue
+                if echo "$body" | grep -q 'vuln-auto-merge: run-after-merge' && echo "$body" | grep -qE '^\s*workflow_dispatch:'; then
+                  gh workflow run "$wf" --ref "$base" -R "$GITHUB_REPOSITORY" && echo "Started $wf on $base"
+                fi
+              done || true
+            exit 0
           fi
           previous="$checks"; sleep 60 ;;
       esac
