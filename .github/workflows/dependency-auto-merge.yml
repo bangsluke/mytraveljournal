@@ -1,15 +1,15 @@
-# Auto-merges low-risk dependency PRs, and any Snyk/Dependabot PR you label `snyk-approved`.
-# Before merging it always waits for the PR's other checks (CI, Netlify and so on) to finish, and
-# stops if any fails. It doesn't use GitHub auto-merge: with no required checks configured,
-# `gh pr merge --auto` merges straight away without waiting for CI.
-# It runs on pull_request_target so the version of this file on the default branch is always the one
-# that runs (a plain pull_request run uses the PR's own, possibly stale, copy). It never checks out or
-# runs the PR's code, so that is safe.
+# Auto-merges low-risk dependency PRs: Dependabot patch bumps, minor bumps of packages at 1.0 or above,
+# and the weekly agent's non-breaking fix PRs. Before merging it waits for the PR's other checks
+# (CI, Netlify and so on) to finish, and stops if any fails. It doesn't use GitHub auto-merge: with no
+# required checks configured, `gh pr merge --auto` merges straight away without waiting for CI.
+# PRs you approve from the weekly checklist (label `snyk-approved`) are merged centrally by
+# bangsluke/security-dashboard's "Merge approved PRs" workflow, not here.
+# Uses pull_request: GitHub blocks pull_request_target in public repos by default (from December 2026).
 name: Dependency auto-merge
 
 on:
-  pull_request_target:
-    types: [opened, synchronize, reopened, labeled]
+  pull_request:
+    types: [opened, synchronize, reopened]
 
 permissions:
   contents: write
@@ -25,7 +25,7 @@ env:
     sleep 90
     previous=""
     for i in $(seq 1 80); do
-      checks=$(gh pr checks "$PR_URL" --json name,bucket -q '[.[] | select(.name != "dependabot-low-risk" and .name != "owner-approved" and .name != "agent-safe-fix") | "\(.name)=\(.bucket)"] | sort | join(",")') || true
+      checks=$(gh pr checks "$PR_URL" --json name,bucket -q '[.[] | select(.name != "dependabot-low-risk" and .name != "agent-safe-fix") | "\(.name)=\(.bucket)"] | sort | join(",")') || true
       case ",$checks," in
         *=fail,*|*=cancel,*) echo "A check failed, so not merging: $checks"; exit 1 ;;
         *=pending,*) previous=""; sleep 30 ;;
@@ -55,13 +55,14 @@ env:
 
 jobs:
   # Dependabot patch bumps, and minor bumps of packages already at 1.0 or above.
+  # Grouped PRs (several packages) and anything larger go on the weekly checklist instead.
   dependabot-low-risk:
-    if: github.event.action != 'labeled' && github.event.pull_request.user.login == 'dependabot[bot]'
+    if: github.event.pull_request.user.login == 'dependabot[bot]'
     runs-on: ubuntu-latest
     steps:
       - name: Fetch Dependabot metadata
         id: metadata
-        uses: dependabot/fetch-metadata@v2
+        uses: dependabot/fetch-metadata@v3
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
@@ -79,7 +80,6 @@ jobs:
   # Dependabot's low-risk PRs. Merges only if every changed file is a dependency manifest or lockfile.
   agent-safe-fix:
     if: >-
-      github.event.action != 'labeled' &&
       github.event.pull_request.user.login == github.repository_owner &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       startsWith(github.event.pull_request.head.ref, 'claude/vuln-fix-safe-')
@@ -94,25 +94,6 @@ jobs:
             grep -vE '(^|/)(package\.json|package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|requirements[^/]*\.txt|poetry\.lock|Pipfile|Pipfile\.lock|pyproject\.toml|uv\.lock|go\.mod|go\.sum|Gemfile\.lock)$' || true)
           if [ -n "$others" ]; then echo "::error::Not merging: changes files other than dependency manifests: $others"; exit 1; fi
 
-      - name: Merge
-        run: bash -c "$MERGE_SCRIPT"
-        env:
-          PR_URL: ${{ github.event.pull_request.html_url }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-  # Your approval button: label a Snyk, Dependabot or weekly-agent fix PR (branch claude/vuln-fix-*) `snyk-approved`.
-  # The weekly checklist in bangsluke/security-dashboard adds this label for you when you tick a box.
-  owner-approved:
-    if: >-
-      github.event.action == 'labeled' &&
-      github.event.label.name == 'snyk-approved' &&
-      github.event.sender.login == github.repository_owner &&
-      (github.event.pull_request.user.login == 'dependabot[bot]' ||
-       github.event.pull_request.user.login == 'snyk-bot' ||
-       startsWith(github.event.pull_request.title, '[Snyk]') ||
-       startsWith(github.event.pull_request.head.ref, 'claude/vuln-fix-'))
-    runs-on: ubuntu-latest
-    steps:
       - name: Merge
         run: bash -c "$MERGE_SCRIPT"
         env:
