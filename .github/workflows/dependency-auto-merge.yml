@@ -1,7 +1,7 @@
 # Auto-merges low-risk dependency PRs, and any Snyk/Dependabot PR you label `snyk-approved`.
-# Uses GitHub auto-merge where the repo allows it (Settings > General > "Allow auto-merge").
-# Where it doesn't (for example private repos on GitHub Free), it waits for the PR's other
-# checks to finish and merges directly, or stops if any check fails.
+# Before merging it always waits for the PR's other checks (CI, Netlify and so on) to finish, and
+# stops if any fails. It doesn't use GitHub auto-merge: with no required checks configured,
+# `gh pr merge --auto` merges straight away without waiting for CI.
 name: Dependency auto-merge
 
 on:
@@ -17,18 +17,25 @@ permissions:
 env:
   MERGE_SCRIPT: |
     set -euo pipefail
-    if gh pr merge --auto --squash "$PR_URL"; then exit 0; fi
-    echo "Auto-merge isn't available here; waiting for checks, then merging directly."
-    sleep 30
-    for i in $(seq 1 40); do
-      states=$(gh pr checks "$PR_URL" --json name,bucket -q '[.[] | select(.name != "dependabot-low-risk" and .name != "owner-approved" and .name != "agent-safe-fix") | .bucket] | unique | join(",")') || true
-      case ",$states," in
-        *,fail,*|*,cancel,*) echo "A check failed, so not merging."; exit 1 ;;
-        *,pending,*) sleep 30 ;;
-        *) gh pr merge --squash "$PR_URL"; exit 0 ;;
+    # Give slower checks (CI workflows, Netlify) time to register before judging.
+    sleep 90
+    previous=""
+    for i in $(seq 1 80); do
+      checks=$(gh pr checks "$PR_URL" --json name,bucket -q '[.[] | select(.name != "dependabot-low-risk" and .name != "owner-approved" and .name != "agent-safe-fix") | "\(.name)=\(.bucket)"] | sort | join(",")') || true
+      case ",$checks," in
+        *=fail,*|*=cancel,*) echo "A check failed, so not merging: $checks"; exit 1 ;;
+        *=pending,*) previous=""; sleep 30 ;;
+        *)
+          # Merge only once the same finished set is seen twice in a row, so a check that
+          # registers late still gets a chance to run.
+          if [ "$checks" = "$previous" ]; then
+            echo "All checks finished without failures: ${checks:-none}"
+            gh pr merge --squash "$PR_URL"; exit 0
+          fi
+          previous="$checks"; sleep 60 ;;
       esac
     done
-    echo "Checks were still pending after 20 minutes, so not merging."
+    echo "Checks were still pending after about 40 minutes, so not merging."
     exit 1
 
 jobs:
