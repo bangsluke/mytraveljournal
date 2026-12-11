@@ -1,0 +1,20 @@
+# Dependabot, set up to keep pull requests (and so Netlify builds) to a minimum:
+# - All security fixes for a repo arrive together in ONE pull request ("security-fixes" group).
+# - Low-risk grouped PRs (only patch bumps, or minor bumps of packages at 1.0+) are merged automatically by
+#   dependency-auto-merge.yml once checks pass; anything bigger goes on the weekly checklist.
+# - Checks run on Monday morning, just before the weekly vulnerability agent.
+version: 2
+updates:
+  - package-ecosystem: "npm"
+    directories:
+      - "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "05:00"
+      timezone: "Europe/London"
+    open-pull-requests-limit: 0
+    groups:
+      security-fixes:
+        applies-to: security-updates
+        patterns: ["*"]
